@@ -2,7 +2,7 @@
 
 ## Release scope
 
-This release targets **OpenClaw 2026.12.22** on Linux x64. The package declares this version as a peer. Check the target's packaged `dist/build-info.json` against the host archive and its receipt. Both the version and source commit must match. Recheck when the Gateway or worker image changes.
+Worker execution was tested on **OpenClaw 2026.12.22** on Linux x64. The ClawHub v0.1.2 package allows OpenClaw 2026.12.22 through 2026.12.24 for installation and provider registration. The npm and GitHub v0.1.1 packages require 2026.12.22. For a worker deployment, check the target's packaged `dist/build-info.json` against the host archive and its receipt. Both the version and source commit must match. Recheck when the Gateway or worker image changes.
 
 Verify that the Gateway can build its native worker bundle before dispatch. A stripped container may report the expected version and still omit build inputs. If the Gateway reports missing package files, use a complete matching build. Do not copy files from a different release. Review the first dispatch in a disposable environment.
 
