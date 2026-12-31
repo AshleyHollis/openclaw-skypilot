@@ -1,0 +1,49 @@
+{
+  "name": "openclaw-skypilot-worker",
+  "version": "0.1.0",
+  "description": "Native OpenClaw worker provider for a self-hosted SkyPilot API on Kubernetes",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AshleyHollis/openclaw-skypilot.git"
+  },
+  "homepage": "https://github.com/AshleyHollis/openclaw-skypilot#readme",
+  "bugs": {
+    "url": "https://github.com/AshleyHollis/openclaw-skypilot/issues"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.16.0 <25 || >=26.1.0"
+  },
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "bridge/*.py",
+    "bridge/requirements.txt",
+    "README.md",
+    "docs",
+    "examples",
+    "lab/config.yaml",
+    "lab/namespace.yaml",
+    "lab/worker.Dockerfile"
+  ],
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ]
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:bridge": "python3 -m unittest discover -s test -p 'test_*.py'"
+  },
+  "peerDependencies": {
+    "openclaw": "2026.12.22"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "openclaw": "2026.12.22",
+    "typescript": "5.9.3"
+  }
+}

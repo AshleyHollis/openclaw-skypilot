@@ -1,0 +1,37 @@
+{
+  "plugins": {
+    "entries": {
+      "skypilot": {
+        "enabled": false,
+        "config": {
+          "python": "/srv/skypilot/venv/bin/python",
+          "skyHome": "/srv/skypilot/home",
+          "workerImage": "oc-sky-lab:0.5",
+          "maxActive": 1,
+          "launchTimeoutSeconds": 600,
+          "destroyTimeoutSeconds": 180
+        }
+      }
+    }
+  },
+  "cloudWorkers": {
+    "preparedPool": { "maxTotal": 0 },
+    "projectProfiles": { "git.example.invalid/acme/calculator": "local" },
+    "profiles": {
+      "local": {
+        "provider": "skypilot",
+        "settings": { "cpus": 1, "memoryGb": 3 },
+        "install": "bundle",
+        "readyWorkers": 0,
+        "suspendAfter": "1m"
+      },
+      "preferred-only": {
+        "provider": "skypilot",
+        "settings": { "cpus": 1, "memoryGb": 3, "contexts": ["k3d-oc-swift"] },
+        "install": "bundle",
+        "readyWorkers": 0,
+        "suspendAfter": "1m"
+      }
+    }
+  }
+}

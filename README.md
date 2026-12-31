@@ -1,0 +1,70 @@
+# SkyPilot for OpenClaw
+
+Run an OpenClaw coding session on a disposable Kubernetes worker. OpenClaw keeps the chat, model credentials and workspace checkpoints. A self-hosted [SkyPilot](https://github.com/skypilot-org/skypilot) API chooses a cluster from the contexts you allow. This community plugin connects them through OpenClaw’s native worker provider API.
+
+[Download v0.1.0](https://github.com/AshleyHollis/openclaw-skypilot/releases/tag/v0.1.0) · [Operator guide](docs/operations.md) · [Disposable lab](https://github.com/AshleyHollis/openclaw-skypilot/tree/v0.1.0/lab) · [Design](docs/decision.md) · [MIT license](LICENSE)
+
+## How a session runs
+
+1. Dispatch a managed Git worktree to a worker profile. A project default can choose the profile for you.
+2. SkyPilot launches a pod. The plugin checks its identity and resource limits, then enrolls an OpenClaw node. The Gateway supplies the matching runtime.
+3. OpenClaw transfers the workspace. File edits, commands and tests run on the worker. For native Codex, review the placement approval before starting execution.
+4. After an idle period, OpenClaw saves the workspace and releases the worker. The plugin checks that the pod and its services are gone.
+
+If a worker disconnects, edits after the last accepted checkpoint can be lost. The plugin retains the lease for reconciliation when a launch or teardown is uncertain. It never substitutes local execution for a failed allocation.
+
+## Before installing
+
+**v0.1.0 is an early release for one interactive worker at a time.** Use a trusted, single-operator environment. This release targets OpenClaw **2026.12.22** on Linux x64 and SkyPilot **0.15.0**. Both `worker-turn` and `remote-exec` are supported.
+
+You need a Gateway that can build the native worker bundle, a self-hosted SkyPilot API, scoped Kubernetes access, a preloaded worker image and a private TLS route back to the Gateway. A minimal Gateway container can omit required build files. Check the [infrastructure requirements](docs/operations.md#infrastructure-contract) first. The [lab](https://github.com/AshleyHollis/openclaw-skypilot/blob/v0.1.0/lab/README.md) walks through a disposable two-cluster setup with synthetic data.
+
+The example uses one CPU, 3 GB of memory and zero prepared workers. It restricts placement to the configured Kubernetes contexts. Use only contexts you have approved. The plugin does not provision your control plane or activate a paid cloud account.
+
+## Install the release
+
+On the Gateway host, download the plugin and checksum into an empty directory. Use the packaged `.tgz` asset. GitHub’s source archives require a build.
+
+```sh
+gh release download v0.1.0 --repo AshleyHollis/openclaw-skypilot \
+  --pattern 'openclaw-skypilot-worker-0.1.0.tgz' --pattern SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+After verifying the checksum and reviewing the source, run the following in an interactive terminal. OpenClaw will ask you to trust the local archive and accept the plugin’s capabilities.
+
+```sh
+openclaw plugins install ./openclaw-skypilot-worker-0.1.0.tgz --no-enable
+```
+
+The package has the name `openclaw-skypilot-worker`. Its manifest sets the plugin and provider ID to `skypilot`. OpenClaw may point out this difference during installation.
+
+[Prepare the Python adapter](docs/operations.md#prepare-the-local-adapter) on the SkyPilot host. Merge the [configuration example](examples/openclaw.json) into an isolated Gateway first. Set the Python interpreter, SkyPilot home, image and project mapping for your installation. For a separate controller, follow the [SSH instructions](docs/operations.md#separate-controller). Keep private keys and cluster credentials outside the configuration example.
+
+```sh
+openclaw plugins enable skypilot
+openclaw config validate --json
+openclaw plugins inspect skypilot --runtime --json
+```
+
+Apply changes using your normal Gateway restart procedure. In the dashboard, choose **New session → What → Local projects** and select a small repository. Under **Where → Cloud**, choose **local**, the name of the example SkyPilot profile. You can also [dispatch an existing session](docs/operations.md#configuration-and-session-flow) from the CLI.
+
+Confirm the starting branch and ask the worker to report `hostname` and `git status --short --branch`. Confirm the pod and branch before requesting an edit. Check the saved diff and worker cleanup after suspension.
+
+## Build and test
+
+From a clean source checkout on Linux x64 with Node.js 24.24.0, npm and Python 3.12 with `venv`, run the same packaging script as the manual GitHub Actions workflow.
+
+```sh
+out="$(mktemp -d)"
+bash scripts/package.sh "$out"
+ls -l "$out"
+```
+
+The script installs dependencies, builds the TypeScript plugin, runs the Node and Python tests and produces a tarball with a SHA-256 checksum. It does not launch workers. Build the worker image with `bridge/` as the Docker build context so the Dockerfile can copy `bootstrap.py`.
+
+```sh
+docker build -f lab/worker.Dockerfile -t oc-sky-lab:0.5 bridge
+```
+
+See [failure handling and rollback](docs/operations.md#failure-handling) before testing interruptions. Concurrent workers and heavy builds need separate capacity testing. [Managed background jobs](docs/background-jobs.md) are a design proposal.

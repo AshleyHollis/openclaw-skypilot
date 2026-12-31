@@ -1,0 +1,27 @@
+allowed_clouds: [kubernetes]
+kubernetes:
+  allowed_contexts: [k3d-oc-swift, k3d-oc-spare]
+  namespace: oc-sky-lab
+  remote_identity: NONE
+  enable_docker: false
+  set_pod_resource_limits: true
+  provision_timeout: 60
+  pod_config:
+    spec:
+      priorityClassName: oc-sky-lab
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ray-node
+          imagePullPolicy: Never
+          env:
+            - name: OC_RUNTIME_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [NET_RAW]

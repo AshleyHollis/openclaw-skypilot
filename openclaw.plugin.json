@@ -1,0 +1,59 @@
+{
+  "id": "skypilot",
+  "name": "SkyPilot",
+  "description": "Ephemeral Kubernetes workers through a self-hosted SkyPilot API.",
+  "contracts": {
+    "workerProviders": [
+      "skypilot"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "workerImage",
+      "maxActive"
+    ],
+    "oneOf": [
+      { "required": ["python", "skyHome"], "not": { "required": ["sshConfig"] } },
+      { "required": ["sshConfig"], "not": { "anyOf": [{ "required": ["python"] }, { "required": ["skyHome"] }] } }
+    ],
+    "properties": {
+      "sshConfig": {
+        "type": "string",
+        "pattern": "^/",
+        "description": "Trusted OpenSSH config for the skypilot host, restricted command key and worker return path."
+      },
+      "python": {
+        "type": "string",
+        "pattern": "^/",
+        "description": "Absolute path to the SkyPilot virtual environment's python3."
+      },
+      "skyHome": {
+        "type": "string",
+        "pattern": "^/",
+        "description": "Dedicated Linux home shared with the local SkyPilot API server."
+      },
+      "workerImage": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Operator-approved Linux x64 worker image in the permitted contexts."
+      },
+      "maxActive": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Server-wide admission limit including unresolved allocations."
+      },
+      "launchTimeoutSeconds": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 86400
+      },
+      "destroyTimeoutSeconds": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 86400
+      }
+    }
+  }
+}

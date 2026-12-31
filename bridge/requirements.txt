@@ -1,0 +1,1 @@
+skypilot[kubernetes,server]==0.15.0
