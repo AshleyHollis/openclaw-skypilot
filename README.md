@@ -23,7 +23,34 @@ The example uses one CPU, 3 GB of memory and zero prepared workers. It restricts
 
 ## Install the release
 
-On the Gateway host, download the plugin and checksum into an empty directory. Use the packaged `.tgz` asset. GitHub’s source archives require a build.
+For a fresh installation, choose **one** source on the Gateway host. All three distribute the same v0.1.1 archive. Use an interactive terminal, review the source and capabilities when prompted, and leave the plugin disabled until you configure it.
+
+**Already using v0.1.0?** Follow the [upgrade steps](https://github.com/AshleyHollis/openclaw-skypilot/releases/tag/v0.1.1) before replacing an existing installation. On an existing install, `--no-enable` preserves the previous enablement state.
+
+### npm
+
+The `npm:` prefix selects the [npm package](https://www.npmjs.com/package/openclaw-skypilot/v/0.1.1). Without it, OpenClaw looks on ClawHub first.
+
+```sh
+openclaw plugins install npm:openclaw-skypilot@0.1.1 --no-enable
+```
+
+### ClawHub
+
+OpenClaw 2026.12.22 can report `provenance-invalid` for a direct [ClawHub install](https://clawhub.ai/ashleyhollis/plugins/skypilot). The lookup needs the publisher prefix, while the archive records the unscoped package name. Use the ClawHub CLI to download the archive into an empty directory and verify its checksum before installing it locally.
+
+```sh
+clawhub package download @ashleyhollis/openclaw-skypilot --version 0.1.1 \
+  --output ./openclaw-skypilot-0.1.1.tgz &&
+echo '1ea9e0c31d0bcffcf8140ed27150768a3191112d0591b06371e677218475744c  ./openclaw-skypilot-0.1.1.tgz' | sha256sum -c - &&
+  openclaw plugins install ./openclaw-skypilot-0.1.1.tgz --no-enable
+```
+
+OpenClaw records this as a local archive, so expect a source confirmation prompt even though ClawHub verified the download.
+
+### GitHub
+
+Download the plugin and checksum into an empty directory. Use the packaged `.tgz` asset. GitHub’s source archives require a build.
 
 ```sh
 gh release download v0.1.1 --repo AshleyHollis/openclaw-skypilot \
@@ -31,11 +58,13 @@ gh release download v0.1.1 --repo AshleyHollis/openclaw-skypilot \
 sha256sum -c SHA256SUMS
 ```
 
-After verifying the checksum and reviewing the source, run the following in an interactive terminal. OpenClaw will ask you to trust the local archive and accept the plugin’s capabilities.
+After verifying the checksum, install the local archive.
 
 ```sh
 openclaw plugins install ./openclaw-skypilot-0.1.1.tgz --no-enable
 ```
+
+### Configure the worker provider
 
 The package is named `openclaw-skypilot`. Its plugin and provider ID is `skypilot`. OpenClaw may point out this difference during installation. The original GitHub v0.1.0 archive used the package name `openclaw-skypilot-worker` and the same plugin ID. Use one installation at a time to avoid duplicate registrations.
 
