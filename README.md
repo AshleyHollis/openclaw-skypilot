@@ -2,7 +2,7 @@
 
 Run an OpenClaw coding session on a disposable Kubernetes worker. OpenClaw keeps the chat, model credentials and workspace checkpoints. A self-hosted [SkyPilot](https://github.com/skypilot-org/skypilot) API chooses a cluster from the contexts you allow. This community plugin connects them through OpenClaw’s native worker provider API.
 
-[Download v0.1.0](https://github.com/AshleyHollis/openclaw-skypilot/releases/tag/v0.1.0) · [Operator guide](docs/operations.md) · [Disposable lab](https://github.com/AshleyHollis/openclaw-skypilot/tree/v0.1.0/lab) · [Design](docs/decision.md) · [MIT license](LICENSE)
+[Download v0.1.1](https://github.com/AshleyHollis/openclaw-skypilot/releases/tag/v0.1.1) · [Operator guide](docs/operations.md) · [Disposable lab](https://github.com/AshleyHollis/openclaw-skypilot/tree/v0.1.1/lab) · [Design](docs/decision.md) · [MIT license](LICENSE)
 
 ## How a session runs
 
@@ -15,9 +15,9 @@ If a worker disconnects, edits after the last accepted checkpoint can be lost. T
 
 ## Before installing
 
-**v0.1.0 is an early release for one interactive worker at a time.** Use a trusted, single-operator environment. This release targets OpenClaw **2026.12.22** on Linux x64 and SkyPilot **0.15.0**. Both `worker-turn` and `remote-exec` are supported.
+**v0.1.1 is an early release for one interactive worker at a time.** Use a trusted, single-operator environment. This release targets OpenClaw **2026.12.22** on Linux x64 and SkyPilot **0.15.0**. Both `worker-turn` and `remote-exec` are supported.
 
-You need a Gateway that can build the native worker bundle, a self-hosted SkyPilot API, scoped Kubernetes access, a preloaded worker image and a private TLS route back to the Gateway. A minimal Gateway container can omit required build files. Check the [infrastructure requirements](docs/operations.md#infrastructure-contract) first. The [lab](https://github.com/AshleyHollis/openclaw-skypilot/blob/v0.1.0/lab/README.md) walks through a disposable two-cluster setup with synthetic data.
+You need a Gateway that can build the native worker bundle, a self-hosted SkyPilot API, scoped Kubernetes access, a preloaded worker image and a private TLS route back to the Gateway. A minimal Gateway container can omit required build files. Check the [infrastructure requirements](docs/operations.md#infrastructure-contract) first. The [lab](https://github.com/AshleyHollis/openclaw-skypilot/blob/v0.1.1/lab/README.md) walks through a disposable two-cluster setup with synthetic data.
 
 The example uses one CPU, 3 GB of memory and zero prepared workers. It restricts placement to the configured Kubernetes contexts. Use only contexts you have approved. The plugin does not provision your control plane or activate a paid cloud account.
 
@@ -26,18 +26,18 @@ The example uses one CPU, 3 GB of memory and zero prepared workers. It restricts
 On the Gateway host, download the plugin and checksum into an empty directory. Use the packaged `.tgz` asset. GitHub’s source archives require a build.
 
 ```sh
-gh release download v0.1.0 --repo AshleyHollis/openclaw-skypilot \
-  --pattern 'openclaw-skypilot-worker-0.1.0.tgz' --pattern SHA256SUMS
+gh release download v0.1.1 --repo AshleyHollis/openclaw-skypilot \
+  --pattern 'openclaw-skypilot-0.1.1.tgz' --pattern SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
 After verifying the checksum and reviewing the source, run the following in an interactive terminal. OpenClaw will ask you to trust the local archive and accept the plugin’s capabilities.
 
 ```sh
-openclaw plugins install ./openclaw-skypilot-worker-0.1.0.tgz --no-enable
+openclaw plugins install ./openclaw-skypilot-0.1.1.tgz --no-enable
 ```
 
-The package has the name `openclaw-skypilot-worker`. Its manifest sets the plugin and provider ID to `skypilot`. OpenClaw may point out this difference during installation.
+The package is named `openclaw-skypilot`. Its plugin and provider ID is `skypilot`. OpenClaw may point out this difference during installation. The original GitHub v0.1.0 archive used the package name `openclaw-skypilot-worker` and the same plugin ID. Use one installation at a time to avoid duplicate registrations.
 
 [Prepare the Python adapter](docs/operations.md#prepare-the-local-adapter) on the SkyPilot host. Merge the [configuration example](examples/openclaw.json) into an isolated Gateway first. Set the Python interpreter, SkyPilot home, image and project mapping for your installation. For a separate controller, follow the [SSH instructions](docs/operations.md#separate-controller). Keep private keys and cluster credentials outside the configuration example.
 

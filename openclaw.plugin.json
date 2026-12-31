@@ -1,6 +1,7 @@
 {
   "id": "skypilot",
   "name": "SkyPilot",
+  "categories": ["infrastructure"],
   "description": "Ephemeral Kubernetes workers through a self-hosted SkyPilot API.",
   "contracts": {
     "workerProviders": [
