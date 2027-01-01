@@ -1,0 +1,17 @@
+{
+  "workerImage": "oc-sky-lab:0.5",
+  "readyPort": 28789,
+  "sites": {
+    "pool-a": {
+      "uid": "replace-with-first-quota-uid",
+      "diskRequest": 8000000000,
+      "diskLimit": 16000000000
+    },
+    "pool-b": {
+      "uid": "replace-with-second-quota-uid",
+      "diskRequest": 0,
+      "diskLimit": 0,
+      "local": true
+    }
+  }
+}

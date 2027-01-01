@@ -10,6 +10,11 @@ import {
   identity, interrupted, SkyError,
   type Config, type Identity, type Resources, type SkyPilotClient,
 } from "./client.js";
+import { AdmissionQueue } from "./queue.js";
+
+// OpenClaw's maximum provider operation timer, independent of the launch
+// deadline. A Gateway abort or ownership change always takes precedence.
+const nativeOperationMs = 2_147_000_000;
 
 type Provision = NonNullable<Parameters<WorkerProvider["provision"]>[2]>;
 const allocation = (operationId: string) => {
@@ -18,20 +23,47 @@ const allocation = (operationId: string) => {
   return { leaseId: "oc-" + hash.slice(0, 26), sharedHost: false };
 };
 
-function resources(profile: WorkerProfile, image: string): Resources {
-  const { cpus, memoryGb, contexts } = profile;
-  if (Object.keys(profile).some(k => !["cpus", "memoryGb", "contexts"].includes(k)) ||
+// OpenClaw persists machineClass in the provision intent. Encode only sizes in
+// it. The worker image and eligible sites always come from operator settings.
+type RequestedSize = Partial<Pick<Resources, "cpus" | "memoryGb" | "scratchGb">>;
+function sizeOverride(machine?: string): RequestedSize {
+  if (machine === undefined || machine === "profile") return {};
+  const invalid = () => new WorkerProviderError(
+    "Use cpu-2-ram-8-scratch-30 (CPU cores, GB RAM, whole GB temporary disk). Omit unused pairs.");
+  if (!machine || machine.length > 128) throw invalid();
+  const parts = machine.split("-");
+  const sizes: RequestedSize = {};
+  for (const [key, field] of [["cpu", "cpus"], ["ram", "memoryGb"], ["scratch", "scratchGb"]] as const) {
+    if (parts[0] !== key) continue;
+    parts.shift();
+    const value = parts.shift();
+    if (!value || !/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,3})?$/.test(value) || /\s/.test(value) ||
+        (key === "scratch" && value.includes("."))) throw invalid();
+    sizes[field] = Number(value);
+  }
+  if (parts.length) throw invalid();
+  return sizes;
+}
+
+export function resources(profile: WorkerProfile, image: string, machine?: string): Resources {
+  const merged: WorkerProfile = { ...profile, ...sizeOverride(machine) };
+  const { cpus, memoryGb, scratchGb, contexts } = merged;
+  if (Object.keys(profile).some(k => !["cpus", "memoryGb", "scratchGb", "contexts"].includes(k)) ||
       typeof cpus !== "number" || typeof memoryGb !== "number" ||
       ![cpus, memoryGb].every(n => n > 0 && Number.isSafeInteger(Math.round(n * 1000)) &&
         Math.round(n * 1000) / 1000 === n)) {
     throw new WorkerProviderError("SkyPilot needs positive cpus and memoryGb (up to three decimal places)");
   }
-  if (contexts === undefined) return { cpus, memoryGb, image };
+  if (scratchGb !== undefined && (typeof scratchGb !== "number" || !Number.isSafeInteger(scratchGb) || scratchGb < 1)) {
+    throw new WorkerProviderError("SkyPilot scratchGb must be a positive whole number");
+  }
+  const spec = { cpus, memoryGb, image, ...(scratchGb === undefined ? {} : { scratchGb }) };
+  if (contexts === undefined) return spec;
   if (!Array.isArray(contexts) || !contexts.length || new Set(contexts).size !== contexts.length ||
       !contexts.every((v): v is string => typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(v))) {
     throw new WorkerProviderError("Use distinct Kubernetes context names from the SkyPilot allowlist");
   }
-  return { cpus, memoryGb, contexts, image };
+  return { ...spec, contexts };
 }
 
 function prior(id: string, receipt?: WorkerResourceReceipt) {
@@ -60,9 +92,9 @@ function withAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-function checkTarget(machine?: string, os?: string) {
-  if ((machine && machine !== "profile") || (os && os !== "linux")) {
-    throw new WorkerProviderError("SkyPilot uses Linux x64 and profile-defined sizing");
+function checkTarget(os?: string) {
+  if (os && os !== "linux") {
+    throw new WorkerProviderError("SkyPilot uses Linux x64");
   }
   return { platform: "linux", arch: "x64" };
 }
@@ -115,47 +147,69 @@ export function createProvider(config: Config, client: SkyPilotClient, warn?: (m
   const launchMs = (config.launchTimeoutSeconds ?? 600) * 1000;
   const destroyMs = (config.destroyTimeoutSeconds ?? 180) * 1000;
   const bootstrapMs = 10 * 60_000;
+  const queue = config.maxActive === "capacity" ? new AdmissionQueue(client, warn) : undefined;
+  if (queue && (!client.plan || !config.sshConfig)) {
+    throw new WorkerProviderError("SkyPilot capacity mode requires the capacity-aware SSH controller");
+  }
 
   return {
     id: "skypilot",
     supportsResourceReceipts: true,
     requiresNodeEnrollment: true,
     supportedExecutionModes: ["worker-turn", "remote-exec"],
-    resolveNodeRuntimeTarget: (_, machine, os) => checkTarget(machine, os),
-    resolveProvisionTimeoutMs: (_, opts) => launchMs + (opts?.nodeBootstrapTimeoutMs ?? bootstrapMs) + destroyMs + 5000,
+    resolveNodeRuntimeTarget: (profile, machine, os) => {
+      resources(profile, config.workerImage, machine);
+      return checkTarget(os);
+    },
+    resolveProvisionTimeoutMs: (_, opts) => queue ? nativeOperationMs :
+      launchMs + (opts?.nodeBootstrapTimeoutMs ?? bootstrapMs) + destroyMs + 5000,
     resolveDestroyTimeoutMs: () => destroyMs + 5000,
     async resolveAllocation(profile, operationId) {
       resources(profile, config.workerImage);
       return allocation(operationId);
     },
     async provision(profile, operationId, opts) {
-      const spec = resources(profile, config.workerImage);
+      const spec = resources(profile, config.workerImage, opts?.machineClass);
       const { leaseId } = allocation(operationId);
-      checkTarget(opts?.machineClass, opts?.os);
+      checkTarget(opts?.os);
       if (!opts?.beginNodeEnrollment || !opts.recordResourceReceipt || opts.retention || opts.project?.preparation?.purpose === "reserve") {
         throw new WorkerProviderError("SkyPilot requires ephemeral node enrollment, durable receipts and zero prepared workers");
       }
       const expected = prior(leaseId, opts.resourceReceipt);
-      const launch = bounded(launchMs, opts.signal);
+      if (queue && spec.contexts) throw new WorkerProviderError("The capacity-aware controller owns the context list");
+      const owner = opts.signal ?? AbortSignal.timeout(nativeOperationMs);
       checkOwner(opts, leaseId);
-      launch.throwIfAborted();
+      owner.throwIfAborted();
       opts.reportStartStatus?.({ mode: "cold", phase: "provisioning", reason: "warm-images-off", startupPhase: "allocating" });
       let resource: Identity | undefined;
-      let signal = launch;
+      let signal = owner;
       try {
-        const claim = () => client.allocate(leaseId, spec, expected, launch);
-        try {
-          resource = await claim();
-        } catch (error) {
-          // A lost stdio response can only re-enter the same durable claim.
-          if (!(error instanceof SkyError) || error.code !== "transport" || launch.aborted) throw error;
+        let afterRace = false;
+        while (!resource) {
+          signal = owner;
+          if (queue && !expected) await queue.wait({ id: leaseId, spec }, owner, afterRace);
           checkOwner(opts, leaseId);
-          resource = await claim();
+          owner.throwIfAborted();
+          signal = bounded(launchMs, owner);
+          const claim = () => client.allocate(leaseId, spec, expected, signal);
+          try {
+            resource = await claim();
+          } catch (error) {
+            if (!(error instanceof SkyError) || signal.aborted) throw error;
+            if (queue && !expected && error.unsubmitted && ["capacity", "offline"].includes(error.code)) {
+              afterRace = true;
+              continue;
+            }
+            // A lost stdio response can only re-enter the same durable claim.
+            if (error.code !== "transport") throw error;
+            checkOwner(opts, leaseId);
+            resource = await claim();
+          }
         }
         const resourceReceipt = receipt(leaseId, resource, expected);
-        launch.throwIfAborted();
+        signal.throwIfAborted();
         checkOwner(opts, leaseId);
-        await withAbort(opts.recordResourceReceipt(resourceReceipt), launch);
+        await withAbort(opts.recordResourceReceipt(resourceReceipt), signal);
         signal = bounded(opts.nodeBootstrapTimeoutMs ?? bootstrapMs, opts.signal);
         opts.reportStartStatus?.({ mode: "cold", reason: "warm-images-off", phase: "preparing", startupPhase: "enrolling" });
         const node = await enroll(client, leaseId, resource, opts, signal);
@@ -177,6 +231,7 @@ export function createProvider(config: Config, client: SkyPilotClient, warn?: (m
         // A provider-local deadline can expire while this owner is still current.
         try {
           await client.destroy(leaseId, expected ?? resource, bounded(destroyMs, opts.signal));
+          queue?.wake();
         } catch {
           throw WorkerProviderError.cleanupIndeterminate(leaseId, failure, new SkyError("cleanup", leaseId));
         }
@@ -202,6 +257,7 @@ export function createProvider(config: Config, client: SkyPilotClient, warn?: (m
       const expected = prior(leaseId, resourceReceipt);
       assertCurrent?.();
       await client.destroy(leaseId, expected, bounded(destroyMs, signal));
+      queue?.wake();
     },
   };
 }

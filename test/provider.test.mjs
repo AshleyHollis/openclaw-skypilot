@@ -80,6 +80,113 @@ test("SDK registers one provider with the declared identifier", async () => {
   assert.throws(() => p.resolveNodeRuntimeTarget(spec, undefined, "darwin"), WorkerProviderError);
 });
 
+const capacityConfig = { sshConfig: "/srv/sky/ssh_config", workerImage: config.workerImage,
+  maxActive: "capacity", launchTimeoutSeconds: 1 };
+const profile = { cpus: .875, memoryGb: 4.5, scratchGb: 6 };
+
+test("capacity mode batches concurrent intents and wakes waiting work after a confirmed release", async () => {
+  const { client, options } = await fixture();
+  const observed = [], starts = [], grants = [];
+  let available = 4;
+  const p = createProvider(capacityConfig, {
+    ...client,
+    async plan(batch) {
+      observed.push(batch.map(v => v.id));
+      return batch.map((_, index) => ({ possible: true, site: index < available ? (index < 2 ? "pool-a" : "pool-b") : null }));
+    },
+    async allocate(id) { starts.push(id); available--; return resource; },
+    async destroy() { available++; },
+  });
+  const jobs = Array.from({ length: 5 }, (_, i) => p.provision(profile, "work-" + i, {
+    ...options, recordResourceReceipt: async r => { grants.push(r.leaseId); },
+  }));
+  const used = await Promise.all(jobs.slice(0, 4));
+  assert.equal(starts.length, 4);
+  assert.equal(grants.length, 4);
+  assert.equal(observed[0].length, 5);
+  assert.equal(new Set(starts).size, 4);
+  await p.destroy(used[2]);
+  const next = await jobs[4];
+  assert.equal(starts.at(-1), next.leaseId);
+  assert.equal(new Set(grants).size, 5);
+  assert.equal(observed.at(-1).length, 1);
+});
+
+test("a waiting owner can cancel before submission, impossible sizes never allocate", async () => {
+  for (const possible of [true, false]) {
+    const abort = new AbortController();
+    const { client, options, events } = await fixture();
+    const p = createProvider(capacityConfig, { ...client, async plan(batch) {
+      if (possible) setImmediate(() => abort.abort());
+      return batch.map(() => ({ site: null, possible }));
+    } });
+    await assert.rejects(p.provision(profile, operation, { ...options, signal: abort.signal }), e =>
+      possible ? e.code === "cancelled" : WorkerProviderError.isCleanupComplete(e));
+    assert.deepEqual(events, []);
+  }
+});
+
+test("only a proven pre-submit capacity race can requeue, with the same operation ID", async () => {
+  const { client, options, leaseId } = await fixture();
+  const launches = [];
+  let surveys = 0;
+  const p = createProvider(capacityConfig, { ...client,
+    async plan(batch) {
+      surveys++;
+      assert.equal(batch[0].id, leaseId);
+      return [{ site: "pool-b", possible: true }];
+    },
+    async allocate(id) {
+      launches.push(id);
+      if (launches.length === 1) {
+        setTimeout(() => p.destroy({ leaseId: "oc-" + "d".repeat(26) }), 25);
+        throw new SkyError("capacity", id, "preflight", true);
+      }
+      return resource;
+    },
+    async destroy() {},
+  });
+  await p.provision(profile, operation, options);
+  assert.deepEqual(launches, [leaseId, leaseId]);
+  assert.equal(surveys, 2);
+});
+
+test("per-job sizes reach allocation unchanged without modifying the profile or its contexts", async () => {
+  for (const [machineClass, overrides] of [
+    ["cpu-4-ram-8-scratch-30", { cpus: 4, memoryGb: 8, scratchGb: 30 }],
+    ["cpu-0.875-ram-4.5-scratch-2", { cpus: 0.875, memoryGb: 4.5, scratchGb: 2 }],
+    ["ram-7", { memoryGb: 7 }], ["cpu-2-scratch-5", { cpus: 2, scratchGb: 5 }],
+    ["scratch-12", { scratchGb: 12 }], ["profile", {}], [undefined, {}],
+  ]) {
+    const before = structuredClone(spec);
+    let observed;
+    const { provider, invoke } = await fixture({
+      allocate: async (id, request) => { observed = request; return resource; },
+    });
+    assert.deepEqual(provider.resolveNodeRuntimeTarget(spec, machineClass, "linux"),
+      { platform: "linux", arch: "x64" });
+    await invoke({ machineClass });
+    assert.deepEqual(observed, { ...before, ...overrides, image: config.workerImage });
+    assert.deepEqual(spec, before);
+  }
+});
+
+test("invalid sizes and non-resource overrides fail before provisioning", async () => {
+  const { provider, invoke, events } = await fixture();
+  for (const machineClass of [
+    "cpu-0", "cpu--1", "ram-0.0001", "cpu-1.2345", "cpu-01", "scratch-1.5",
+    "scratch-0", "ram-1e2", "cpu-Infinity", "ram-NaN", "cpu-1-cpu-2",
+    "cpu-1-ram-4-extra", "scratch-9007199254740992", "cpu-1\n", "cpu-1-",
+    "contexts-pool-a", "image-other", "cpu-2-contexts-x", "large", "ram-2-cpu-2",
+  ]) {
+    assert.throws(() => provider.resolveNodeRuntimeTarget(spec, machineClass), WorkerProviderError);
+    await assert.rejects(invoke({ machineClass }), WorkerProviderError);
+  }
+  assert.deepEqual(events, []);
+  await provider.resolveAllocation({ ...spec, scratchGb: 12 }, operation);
+  await assert.rejects(provider.resolveAllocation({ ...spec, scratchGb: 0 }, operation), WorkerProviderError);
+});
+
 test("stable identity, receipt before credentials, authenticated lease and exact teardown", async () => {
   const { provider, leaseId, receipt, events, invoke } = await fixture();
   assert.match(leaseId, /^oc-[0-9a-f]{26}$/);

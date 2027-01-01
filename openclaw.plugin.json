@@ -41,9 +41,16 @@
         "description": "Operator-approved Linux x64 worker image in the permitted contexts."
       },
       "maxActive": {
-        "type": "integer",
-        "minimum": 1,
-        "description": "Server-wide admission limit including unresolved allocations."
+        "oneOf": [
+          { "type": "integer", "minimum": 1 },
+          { "type": "string", "const": "capacity" }
+        ],
+        "description": "Use capacity for resource-based admission on a capacity-aware SSH controller, or an explicit count for older installations."
+      },
+      "queueDirectory": {
+        "type": "string",
+        "pattern": "^/",
+        "description": "Optional private directory within the Gateway state directory for durable skypilot session dispatch in capacity mode."
       },
       "launchTimeoutSeconds": {
         "type": "integer",

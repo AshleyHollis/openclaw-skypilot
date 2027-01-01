@@ -2,7 +2,7 @@
 
 ## Release scope
 
-Worker execution was tested on **OpenClaw 2026.12.22** on Linux x64. The ClawHub v0.1.2 package allows OpenClaw 2026.12.22 through 2026.12.24 for installation and provider registration. The npm and GitHub v0.1.1 packages require 2026.12.22. For a worker deployment, check the target's packaged `dist/build-info.json` against the host archive and its receipt. Both the version and source commit must match. Recheck when the Gateway or worker image changes.
+Worker execution was tested on **OpenClaw 2026.12.22** on Linux x64. Version 0.2.0 targets OpenClaw 2026.12.22 through 2026.12.26 for installation and provider registration. For a worker deployment, check the target's packaged `dist/build-info.json` against the host archive and its receipt. Both the version and source commit must match. Recheck when the Gateway or worker image changes.
 
 Verify that the Gateway can build its native worker bundle before dispatch. A stripped container may report the expected version and still omit build inputs. If the Gateway reports missing package files, use a complete matching build. Do not copy files from a different release. Review the first dispatch in a disposable environment.
 
@@ -50,18 +50,22 @@ Host skypilot
     RemoteForward 127.0.0.1:28789 127.0.0.1:18789
 ```
 
-Use a forced command with no shell, local forwarding, agent, PTY, user startup files or other listeners. Allow only `bridge` to serve one stdio request through `bridge/main.py` and `relay` to read until EOF. Pin the image, resources and admission limit at the server. In SSH mode the Gateway service keeps the return forward open, retries disconnects and shuts it down on stop. The operator supplies a private TLS proxy in front of that loopback listener, accessible only to the workers. Preserve the remote client address and reject spoofed proxy headers. Use a worker-reachable pairing URL with a trusted certificate or the exact supported fingerprint. Test pairing, deployment recovery and shutdown before adoption. A broken return path prevents enrollment and can disconnect an active worker. No SSH key, operator token or Kubernetes client belongs on a worker.
+Use a forced command with no shell, local forwarding, agent, PTY, user startup files or other listeners. Allow only `bridge` to serve one stdio request through the configured adapter (`controller/restricted.py` in capacity mode) and `relay` to read until EOF. Pin the image, allowed contexts and quotas at the server. See [capacity mode](capacity.md) for multiplexing and queue setup. In SSH mode the Gateway service keeps the return forward open, retries disconnects and shuts it down on stop. The operator supplies a private TLS proxy in front of that loopback listener, accessible only to the workers. Preserve the remote client address and reject spoofed proxy headers. Use a worker-reachable pairing URL with a trusted certificate or the exact supported fingerprint. Test pairing, deployment recovery and shutdown before adoption. A broken return path prevents enrollment and can disconnect an active worker. No SSH key, operator token or Kubernetes client belongs on a worker.
 
 | Setting | Meaning |
 | --- | --- |
-| `maxActive` | Shared admission limit for this journal, including outstanding cleanup. Use one value on the installation. |
+| `maxActive` | A positive integer limits open leases, including cleanup. Use `"capacity"` for resource-based admission with the [matching SSH controller](capacity.md). |
 | `cpus`, `memoryGb` | Positive numeric CPU cores and decimal GB, each with up to three fractional digits. Required requests and limits must both match. |
-| `contexts` | Optional ordered subset of the server allowlist. Omit to use the server's order. |
+| `contexts` | Optional ordered subset of the allowlist in local mode. In capacity mode omit it. The controller owns the order. |
+| `scratchGb` | Optional whole decimal GB of ephemeral storage per worker. The request and limit must match. |
+| `queueDirectory` | Optional absolute private queue directory under Gateway state for the `skypilot` profile in capacity mode. |
 | `launchTimeoutSeconds` | Time for quota checks, launch and receipt. Default 600 seconds. |
 | `destroyTimeoutSeconds` | Time for reconciliation, teardown and absence checks. Default 180 seconds. |
 | `install` | Use the Gateway's exact `bundle`. The Gateway supplies the bootstrap deadline. |
 | `suspendAfter` | OpenClaw's idle policy. The one-minute example accelerates lab checks. Sweep and reconciliation add time. |
 | `readyWorkers`, `preparedPool.maxTotal` | Both zero. Do not configure provider retention or a SkyPilot idle timeout. |
+
+You can override profile sizes with `machineClass` at dispatch. Use `cpu-2.5-ram-6-scratch-14` or omit any pairs, keeping that order. See [sizes and placement](capacity.md#job-sizes).
 
 Use a managed Git worktree. Set the canonical project key in `cloudWorkers.projectProfiles`. Dispatch the chat with `sessions.dispatch` and the session key. No machine or profile is needed when a matching project default exists. A project default resolves a dispatch. It does not initiate dispatch for every local message. Wait for an active placement before sending work.
 

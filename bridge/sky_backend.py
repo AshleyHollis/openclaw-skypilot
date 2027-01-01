@@ -1,17 +1,23 @@
 """SkyPilot 0.15 public SDK and read-only Kubernetes identity checks."""
 import hashlib
 import http.client
+from importlib.metadata import version
 import json
 from pathlib import Path
 import subprocess
 import time
 from typing import Callable
 
-from kubernetes.utils.quantity import parse_quantity
-import sky
 import yaml
 
 from leases import Failure, Lease, Observation
+
+
+def parse_quantity(value):
+    # The restricted SSH process also imports the backend protocol. Only
+    # the process reading Kubernetes needs its Python client dependencies.
+    from kubernetes.utils.quantity import parse_quantity as parse
+    return parse(value)
 
 
 def read(context: str, namespace: str, kind: str) -> list[dict]:
@@ -24,24 +30,43 @@ def read(context: str, namespace: str, kind: str) -> list[dict]:
         raise Failure("offline", "status") from None
 
 
+def quantities(spec: dict) -> dict[str, str]:
+    values = {"cpu": str(spec["cpus"]), "memory": str(spec["memoryGb"]) + "G"}
+    if "scratchGb" in spec:
+        if type(spec["scratchGb"]) is not int or spec["scratchGb"] < 1:
+            raise Failure("invalid_config", "preflight")
+        values["ephemeral-storage"] = str(spec["scratchGb"]) + "G"
+    return values
+
+
 def quota(context: str, namespace: str, spec: dict) -> tuple[str, bool]:
     quotas = read(context, namespace, "resourcequota")
     # Pin the namespace incarnation via its operator-owned quota objects. Removing
     # or replacing them requires an operator to reconcile outstanding receipts.
     key = hashlib.sha256(json.dumps(sorted(q["metadata"]["uid"] for q in quotas)).encode()).hexdigest()
-    needs = {"pods": 1, "limits.cpu": spec["cpus"], "limits.memory": str(spec["memoryGb"]) + "G"}
+    needs = {"pods": "1", **{prefix + "." + k: v for k, v in quantities(spec).items()
+                            for prefix in ("requests", "limits")}}
+    # Preserve the original limit-only contract on older, unsized namespaces.
+    required = {"limits.cpu", "limits.memory"}
+    if "scratchGb" in spec:
+        required.update(("requests.ephemeral-storage", "limits.ephemeral-storage"))
     covered = set()
     fits = True
     for item in quotas:
         if item["spec"].get("scopes") or item["spec"].get("scopeSelector"):
             continue
         hard, used = item["status"]["hard"], item["status"]["used"]
+        covered.update(hard)
         for resource, amount in needs.items():
             if resource in hard:
-                covered.add(resource)
                 if parse_quantity(hard[resource]) - parse_quantity(used[resource]) < parse_quantity(str(amount)):
                     fits = False
-    if covered != set(needs):
+    # A fully sized pool can use actual scheduler pod headroom instead of
+    # an independent count quota. Preserve the count check wherever set.
+    if "pods" not in covered:
+        required.update(kind + "." + resource for kind in ("limits", "requests")
+                        for resource in ("cpu", "memory", "ephemeral-storage"))
+    if not required.issubset(covered):
         raise Failure("invalid_config", "preflight")
     return key, fits
 
@@ -69,9 +94,9 @@ def matches(pod: dict, spec: dict) -> bool:
         and not security.get("privileged") and security.get("allowPrivilegeEscalation") is False
         and not security.get("capabilities", {}).get("add")
         and container["image"] == spec["image"] and container["name"] == "ray-node"
-        and all(parse_quantity(resources[k]["cpu"]) == parse_quantity(str(spec["cpus"]))
-                and parse_quantity(resources[k]["memory"]) == parse_quantity(str(spec["memoryGb"]) + "G")
-                for k in ["requests", "limits"])
+        and all(key in resources.get(vector, {}) and
+                parse_quantity(resources[vector][key]) == parse_quantity(value)
+                for key, value in quantities(spec).items() for vector in ("requests", "limits"))
     )
 
 
@@ -82,7 +107,15 @@ def related(metadata: dict, name: str) -> bool:
 
 
 class SkyBackend:
-    def __init__(self):
+    def __init__(self, *, preview=False):
+        # A preview uses only kubectl and the health endpoint. Do not
+        # start an SDK client for every queue poll on a busy controller.
+        if preview:
+            sdk_version = version("skypilot")
+        else:
+            import sky
+            self.sky = sky
+            sdk_version = sky.__version__
         home = Path.home()
         settings = yaml.safe_load((home / ".sky/config.yaml").read_text())
         k = settings["kubernetes"]
@@ -101,7 +134,7 @@ class SkyBackend:
         try:
             health.request("GET", "/api/health")
             data = json.load(health.getresponse())
-            if data.get("status") != "healthy" or data.get("version") != sky.__version__ or sky.__version__ != "0.15.0":
+            if data.get("status") != "healthy" or data.get("version") != sdk_version or sdk_version != "0.15.0":
                 raise Failure("invalid_config", "preflight")
         finally:
             health.close()
@@ -127,14 +160,17 @@ class SkyBackend:
         return available
 
     def requests(self, lease: Lease, verb: str) -> list[str]:
-        history = sky.api_status(cluster_name=lease.id, all_status=True)
+        history = self.sky.api_status(cluster_name=lease.id, all_status=True)
         return [r.request_id for r in history
                 if r.cluster_name == lease.id and r.name == "sky." + verb]
+
+    def clusters(self, name: str):
+        return self.sky.get(self.sky.status(cluster_names=[name]))
 
     def untracked_absent(self, name: str) -> bool:
         # Used only for a cancelled preflight with no durable reservation or
         # host receipt. Any launch history makes a missing journal ambiguous.
-        if self.requests(Lease(name, {}, {}), "launch") or sky.get(sky.status(cluster_names=[name])):
+        if self.requests(Lease(name, {}, {}), "launch") or self.clusters(name):
             return False
         for ctx in self.contexts:
             for kind in ("pods", "services"):
@@ -145,24 +181,31 @@ class SkyBackend:
 
     def prepare(self, lease: Lease) -> Callable[[], str]:
         try:
-            resources = [sky.Resources(
-                infra="kubernetes/" + context, cpus=lease.spec["cpus"],
-                memory=lease.spec["memoryGb"], image_id="docker:" + lease.spec["image"],
+            # SkyPilot 0.15's inferred Kubernetes name rounds to one decimal.
+            # Its explicit virtual instance format preserves all millicores.
+            instance = f'{lease.spec["cpus"]}CPU--{lease.spec["memoryGb"]}GB'
+            resources = [self.sky.Resources(
+                infra="kubernetes/" + context, instance_type=instance,
+                image_id="docker:" + lease.spec["image"],
+                **({"disk_size": lease.spec["scratchGb"]} if "scratchGb" in lease.spec else {}),
                 labels={"oc-lease": lease.id, "oc-run": lease.tag},
             ) for context in lease.contexts]
-            task = sky.Task(name=lease.id, num_nodes=1).set_resources(resources)
+            task = self.sky.Task(name=lease.id, num_nodes=1).set_resources(resources)
         except Exception:
             raise Failure("invalid_config", "preflight") from None
         return lambda: self.submit(lease, task)
 
-    def submit(self, lease: Lease, task: sky.Task) -> str:
-        return str(sky.launch(task, cluster_name=lease.id, retry_until_up=False,
-                              idle_minutes_to_autostop=None, down=False))
+    def submit(self, lease: Lease, task) -> str:
+        return str(self.sky.launch(task, cluster_name=lease.id, retry_until_up=False,
+                                   idle_minutes_to_autostop=None, down=False))
+
+    def request_rows(self, request: str):
+        return self.sky.api_status(request_ids=[request])
 
     def request_state(self, request: str) -> str:
         if not request:
             raise Failure("uncertain", "status")
-        result = sky.api_status(request_ids=[request])
+        result = self.request_rows(request)
         if len(result) != 1 or result[0].request_id != request:
             raise Failure("uncertain", "status")
         return result[0].status
@@ -175,7 +218,7 @@ class SkyBackend:
             time.sleep(1)
 
     def observe(self, lease: Lease, *, verify: bool = False) -> Observation:
-        rows = sky.get(sky.status(cluster_names=[lease.id]))
+        rows = self.clusters(lease.id)
         if len(rows) > 1:
             raise Failure("conflict")
         cloud_name = context = None
@@ -189,7 +232,7 @@ class SkyBackend:
                     or context not in lease.contexts or labels.get("oc-run") != lease.tag
                     or labels.get("oc-lease") != lease.id or not cloud_name):
                 raise Failure("conflict")
-            if verify and (row["status"] != sky.ClusterStatus.UP or row["autostop"] != -1):
+            if verify and (row["status"] != self.sky.ClusterStatus.UP or row["autostop"] != -1):
                 raise Failure("uncertain", "status")
         expected = lease.identity or lease.cleanup_identity
         if expected:
@@ -239,4 +282,4 @@ class SkyBackend:
         return Observation(bool(rows), pod, services)
 
     def down(self, lease: Lease) -> str:
-        return str(sky.down(lease.id))
+        return str(self.sky.down(lease.id))

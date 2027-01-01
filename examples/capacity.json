@@ -1,0 +1,33 @@
+{
+  "plugins": {
+    "entries": {
+      "skypilot": {
+        "enabled": false,
+        "config": {
+          "workerImage": "oc-sky-lab:0.5",
+          "sshConfig": "/srv/sky/ssh_config",
+          "maxActive": "capacity",
+          "queueDirectory": "/srv/gateway/.openclaw/skypilot-queue"
+        }
+      }
+    }
+  },
+  "cloudWorkers": {
+    "preparedPool": {
+      "maxTotal": 0
+    },
+    "profiles": {
+      "skypilot": {
+        "provider": "skypilot",
+        "settings": {
+          "cpus": 1,
+          "memoryGb": 3,
+          "scratchGb": 8
+        },
+        "install": "bundle",
+        "readyWorkers": 0,
+        "suspendAfter": "1m"
+      }
+    }
+  }
+}

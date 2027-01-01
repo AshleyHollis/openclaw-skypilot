@@ -44,25 +44,28 @@ def arm_deadline(seconds: int):
     return time.monotonic() + seconds
 
 
-def run(read_request) -> dict:
+def execute(request, start_node) -> dict:
+    from sky_backend import SkyBackend
+    return Manager(Journal(Path.home() / ".oc-leases"), SkyBackend()).execute(request, start_node)
+
+
+def run(read_request, handler=execute) -> dict:
     os.umask(0o077)
     request = read_request(sys.stdin)
     if request.get("version") != 1:
         raise Failure("invalid_config")
     timeout = request["budgetSeconds"]
     deadline = arm_deadline(timeout)
-    from sky_backend import SkyBackend
-    return Manager(Journal(Path.home() / ".oc-leases"), SkyBackend()).execute(
-        request, lambda identity, payload: start(identity, payload, deadline))
+    return handler(request, lambda identity, payload: start(identity, payload, deadline))
 
 
-def serve(read_request=json.load):
+def serve(read_request=json.load, *, handler=execute):
     # The SDK can print status to stdout and include server output in errors.
     # Keep a separate, close-on-exec protocol descriptor.
     response = os.fdopen(os.dup(1), "w")
     os.dup2(2, 1)
     try:
-        result = run(read_request)
+        result = run(read_request, handler)
     except Failure as error:
         result = {"error": error.code, "stage": error.stage, "unsubmitted": error.unsubmitted}
     except Exception:

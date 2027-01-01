@@ -1,6 +1,6 @@
 # Decision 001 · Native SkyPilot workers
 
-**Status** — The initial release targets OpenClaw 2026.12.22 on Linux x64 and one interactive worker at a time. The lab uses two disposable Kubernetes contexts to exercise placement. Checks on 2026.12.23 and 2026.12.24 cover ClawHub installation and provider registration. End-to-end worker testing remains on 2026.12.22.
+**Status** — v0.2.0 adds [resource-based parallel placement](capacity.md) to the original fixed-count provider. The lab still exercises fixed admission using two disposable contexts. The target for end-to-end worker execution is OpenClaw 2026.12.22 on Linux x64. Installation and registration use the compatibility range declared in the package.
 
 ## Ownership
 

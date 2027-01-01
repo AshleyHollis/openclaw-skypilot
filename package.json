@@ -1,6 +1,6 @@
 {
   "name": "openclaw-skypilot",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Native OpenClaw worker provider for a self-hosted SkyPilot API on Kubernetes",
   "keywords": ["openclaw", "openclaw-plugin", "skypilot", "kubernetes"],
   "license": "MIT",
@@ -22,6 +22,8 @@
     "openclaw.plugin.json",
     "bridge/*.py",
     "bridge/requirements.txt",
+    "controller/*.py",
+    "tools/*.py",
     "README.md",
     "docs",
     "examples",
@@ -34,7 +36,7 @@
       "./dist/index.js"
     ],
     "compat": {
-      "pluginApi": "2026.12.22"
+      "pluginApi": ">=2026.12.22 <=2026.12.26"
     },
     "build": {
       "openclawVersion": "2026.12.22"
@@ -46,7 +48,7 @@
     "test:bridge": "python3 -m unittest discover -s test -p 'test_*.py'"
   },
   "peerDependencies": {
-    "openclaw": "2026.12.22"
+    "openclaw": ">=2026.12.22 <=2026.12.26"
   },
   "devDependencies": {
     "@types/node": "24.19.5",

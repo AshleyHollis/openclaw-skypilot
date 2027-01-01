@@ -8,6 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from leases import Failure, Lease
 import sky_backend as backend
+import sky
 
 
 def worker():
@@ -41,8 +42,73 @@ class PodTests(unittest.TestCase):
 
     def setUp(self):
         self.backend = backend.SkyBackend.__new__(backend.SkyBackend)
+        self.backend.sky = sky
         self.backend.namespace = "dedicated"
         self.backend.contexts = ["swift", "spare"]
+
+    def test_match_requires_exact_scratch_and_both_resource_vectors(self):
+        spec = {**self.spec, "cpus": 0.875, "memoryGb": 4.5, "scratchGb": 8}
+        pod = worker()
+        resources = pod["spec"]["containers"][0]["resources"]
+        for values in resources.values():
+            values.update(cpu="875m", memory="4500M")
+        self.assertFalse(backend.matches(pod, spec))
+        for values in resources.values():
+            values["ephemeral-storage"] = "8G"
+        self.assertTrue(backend.matches(pod, spec))
+        for values in resources.values():
+            for key, wrong in [("ephemeral-storage", "8Gi"), ("memory", "5G"), ("cpu", "1")]:
+                with patch.dict(values, {key: wrong}):
+                    self.assertFalse(backend.matches(pod, spec))
+
+    @patch.object(backend, "read")
+    def test_filter_by_scratch_and_request_quota_before_scheduling(self, read):
+        q = quota()
+        hard = {"requests.ephemeral-storage": "8Gi", "limits.ephemeral-storage": "20Gi",
+                "requests.cpu": "1500m", "requests.memory": "4G"}
+        q["status"]["hard"].update(hard)
+        q["status"]["used"].update(dict.fromkeys(hard, "0"))
+        read.return_value = [q]
+        request = {**self.spec, "scratchGb": 8}
+        self.assertEqual(list(self.backend.admit(request)), self.backend.contexts)
+        with self.assertRaisesRegex(Failure, "capacity"):
+            self.backend.admit({**request, "scratchGb": 9})
+        for key, used in [("requests.cpu", "600m"), ("requests.memory", "1.1G"),
+                          ("requests.ephemeral-storage", "1G"), ("limits.ephemeral-storage", "14G")]:
+            with patch.dict(q["status"]["used"], {key: used}):
+                with self.assertRaisesRegex(Failure, "capacity"):
+                    self.backend.admit(request)
+        read.return_value = [quota()]
+        with self.assertRaisesRegex(Failure, "invalid_config"):
+            self.backend.admit(request)
+        self.assertEqual(list(self.backend.admit(self.spec)), self.backend.contexts)
+
+    @patch.object(backend, "read")
+    def test_no_pod_count_needs_full_size_quota(self, read):
+        q = quota()["status"]
+        q["hard"].pop("pods")
+        read.return_value = [dict(metadata={"uid": "pinned"}, spec={}, status=q)]
+        with self.assertRaisesRegex(Failure, "invalid_config"):
+            self.backend.admit(self.spec)
+        for kind in ("requests", "limits"):
+            for key, amount in (("cpu", "7"), ("memory", "20G"), ("ephemeral-storage", "62G")):
+                q["hard"][kind + "." + key] = amount
+                q["used"][kind + "." + key] = "0"
+        self.assertEqual(list(self.backend.admit(self.spec)), self.backend.contexts)
+        with self.assertRaisesRegex(Failure, "capacity"):
+            self.backend.admit(dict(self.spec, scratchGb=63))
+
+    @patch.object(sky, "launch")
+    def test_real_sdk_receives_resources_for_every_site(self, launch):
+        spec = {**self.spec, "cpus": 0.875, "memoryGb": 4.5, "scratchGb": 30}
+        lease = Lease("oc-test", spec, {"swift": "first", "spare": "second"})
+        self.backend.prepare(lease)()
+        task, = launch.call_args.args
+        self.assertEqual([r.region for r in task.resources], ["swift", "spare"])
+        for r in task.resources:
+            self.assertEqual(r.instance_type, "0.875CPU--4.5GB")
+            self.assertEqual((float(r.cpus), float(r.memory), r.disk_size), (0.875, 4.5, 30))
+            self.assertTrue(r.disk_size_specified)
 
     def test_workload_isolation(self):
         self.assertTrue(backend.matches(worker(), self.spec))
@@ -87,8 +153,8 @@ class PodTests(unittest.TestCase):
             self.backend.admit(self.spec)
 
     @patch.object(backend, "read")
-    @patch.object(backend.sky, "status")
-    @patch.object(backend.sky, "get")
+    @patch.object(sky, "status")
+    @patch.object(sky, "get")
     def test_status_is_correlated_with_live_kubernetes_objects(self, get, status, read):
         api = self.backend
         pod = worker()
@@ -99,7 +165,7 @@ class PodTests(unittest.TestCase):
         resources = SimpleNamespace(region="swift", cloud="Kubernetes",
                                     labels={"oc-run": "nonce", "oc-lease": lease.id})
         handle = SimpleNamespace(launched_resources=resources, cluster_name_on_cloud="oc-demo-suffix")
-        row = {"name": lease.id, "status": backend.sky.ClusterStatus.UP, "autostop": -1, "handle": handle}
+        row = {"name": lease.id, "status": sky.ClusterStatus.UP, "autostop": -1, "handle": handle}
         get.return_value = [row]
         with patch.dict(pod["status"]["containerStatuses"][0], imageID=""):
             with self.assertRaisesRegex(Failure, "uncertain"):
@@ -164,13 +230,13 @@ class PodTests(unittest.TestCase):
         with self.assertRaisesRegex(Failure, "offline"):
             api.observe(lease)
 
-    @patch.object(backend.sky, "Resources", side_effect=ValueError("local only"))
+    @patch.object(sky, "Resources", side_effect=ValueError("local only"))
     def test_sdk_resource_errors_are_preflight(self, _):
         with self.assertRaisesRegex(Failure, "invalid_config") as error:
             self.backend.prepare(Lease("oc-demo", self.spec, {"swift": "one"}))
         self.assertEqual(error.exception.stage, "preflight")
 
-    @patch.object(backend.sky, "launch")
+    @patch.object(sky, "launch")
     def test_real_resource_construction_order_and_no_autostop(self, launch):
         lease = Lease("oc-demo", self.spec, {"swift": "one", "spare": "two"})
         launch.return_value = "accepted"
@@ -181,6 +247,7 @@ class PodTests(unittest.TestCase):
         self.assertEqual([r.region for r in task.resources], ["swift", "spare"])
         for r in task.resources:
             self.assertEqual(str(r.cloud).lower(), "kubernetes")
+            self.assertFalse(r.disk_size_specified)
             self.assertEqual(r.labels, {"oc-lease": lease.id, "oc-run": lease.tag})
         self.assertEqual(launch.call_args.kwargs, {
             "cluster_name": lease.id, "down": False, "retry_until_up": False,

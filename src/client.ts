@@ -9,7 +9,8 @@ export type Config = ({
   sshConfig: string; python?: never; skyHome?: never;
 }) & {
   workerImage: string;
-  maxActive: number;
+  maxActive: number | "capacity";
+  queueDirectory?: string;
   launchTimeoutSeconds?: number;
   destroyTimeoutSeconds?: number;
 };
@@ -17,6 +18,7 @@ export type Config = ({
 export type Resources = {
   cpus: number;
   memoryGb: number;
+  scratchGb?: number;
   contexts?: string[];
   image: string;
 };
@@ -29,7 +31,13 @@ export type Observation =
   | { status: "active"; identity: Identity }
   | { status: "destroyed" | "unknown" };
 
+export type Intent = { id: string; spec: Resources };
+export type Starting = { spec: Resources; sinceMs: number };
+export type Placement = { possible: boolean; site: string | null; replay?: boolean; rank?: number };
+
 export interface SkyPilotClient {
+  preview?(specs: Resources[], signal: AbortSignal, starting?: Starting[]): Promise<Placement[]>;
+  plan?(batch: Intent[], signal: AbortSignal): Promise<Placement[]>;
   allocate(id: string, spec: Resources, prior: Identity | undefined, signal: AbortSignal): Promise<Identity>;
   inspect(id: string, prior: Identity | undefined, signal: AbortSignal): Promise<Observation>;
   start(id: string, expected: Identity, input: object, signal: AbortSignal, timeoutMs?: number): Promise<void>;
@@ -39,6 +47,7 @@ export interface SkyPilotClient {
 const messages = {
   invalid_config: "check the dedicated SkyPilot home, Kubernetes-only policy and approved image",
   capacity: "no quota or session capacity is available",
+  oversized: "requested resources exceed every configured site",
   offline: "no approved Kubernetes API is reachable",
   conflict: "operation intent or exact resource identity changed",
   closed: "the recorded allocation has already been released",
@@ -86,10 +95,14 @@ const stages = ["preflight", "submit", "status", "entry", "verify", "download", 
 
 // Pass no parent environment or request fields on the command line. SkyPilot and
 // kubectl can write sensitive diagnostics on stderr, so only decode our protocol.
+function request(config: Config, id: string, action: "capacity", data: { jobs: object[]; leaseIds?: string[]; starting?: object[] },
+                 signal: AbortSignal, budgetSeconds: number): Promise<Placement[]>;
+function request(config: Config, id: string, action: "allocate" | "inspect" | "start" | "destroy",
+                 data: object, signal: AbortSignal, budgetSeconds: number): Promise<Observation>;
 function request(config: Config, id: string, action: string, data: object, signal: AbortSignal,
-                 budgetSeconds: number) {
+                 budgetSeconds: number): Promise<Observation | Placement[]> {
   if (signal.aborted) throw interrupted(id, signal);
-  return new Promise<Observation>((resolve, reject) => {
+  return new Promise<Observation | Placement[]>((resolve, reject) => {
     const command = config.sshConfig !== undefined ? sshCommand(config.sshConfig, "bridge") : {
       file: config.python,
       args: ["-I", "-B", bridge],
@@ -119,7 +132,7 @@ function request(config: Config, id: string, action: string, data: object, signa
     child.stdin.on("error", () => {}); // A closed pipe is handled by the close event.
     child.stdout.setEncoding("utf8").on("data", (part: string) => {
       output += part;
-      if (output.length > 32768) cancel();
+      if (output.length > (action === "capacity" ? 262144 : 32768)) cancel();
     });
     child.on("error", () => reject(new SkyError("transport", id)));
     child.on("close", (code) => {
@@ -132,6 +145,16 @@ function request(config: Config, id: string, action: string, data: object, signa
             const stage = stages.includes(reply.stage) ? reply.stage : undefined;
             return reject(new SkyError(reply.error, id, stage, reply.unsubmitted === true && stage === "preflight"));
           }
+          if (action === "capacity") {
+            if (reply.status !== "capacity" || !Array.isArray(reply.jobs) ||
+                reply.jobs.length !== (data as { jobs: object[] }).jobs.length ||
+                !reply.jobs.every((job: Placement) => typeof job.possible === "boolean" &&
+                  (job.site === null || typeof job.site === "string" && !!job.site) &&
+                  (job.replay === undefined || job.replay === true) && Number.isInteger(job.rank))) {
+              throw new Error();
+            }
+            return resolve(reply.jobs);
+          }
           if (reply.status === "active") {
             return resolve({ status: "active", identity: identity(reply.identity, id) });
           }
@@ -142,12 +165,23 @@ function request(config: Config, id: string, action: string, data: object, signa
       } catch { /* Never include malformed output in a diagnostic. */ }
       reject(new SkyError("transport", id));
     });
-    child.stdin.end(JSON.stringify({ version: 1, action, id, budgetSeconds, ...data }));
+    child.stdin.end(JSON.stringify({ version: 1, action, ...(action === "capacity" ? {} : { id }), budgetSeconds, ...data }));
   });
 }
 
 export function createClient(config: Config): SkyPilotClient {
+  const size = ({ cpus, memoryGb, scratchGb }: Resources) => ({ cpus, memoryGb, scratchGb });
   return {
+    async preview(specs, signal, starting) {
+      const holds = starting?.map(({ spec, sinceMs }) => ({ ...size(spec), sinceMs }));
+      return request(config, "preview", "capacity", {
+        jobs: specs.map(size), ...(holds?.length ? { starting: holds } : {}),
+      }, signal, 45);
+    },
+    async plan(batch, signal) {
+      const jobs = batch.map(({ spec }) => size(spec));
+      return request(config, batch[0]!.id, "capacity", { jobs, leaseIds: batch.map(b => b.id) }, signal, 45);
+    },
     async allocate(id, spec, prior, signal) {
       const observed = await request(config, id, "allocate", { spec, prior, maxActive: config.maxActive }, signal,
         config.launchTimeoutSeconds ?? 600);
